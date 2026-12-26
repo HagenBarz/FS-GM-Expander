@@ -425,8 +425,12 @@ FSGMExpanderAudioProcessorEditor::FSGMExpanderAudioProcessorEditor (FSGMExpander
     chInterpCombo.addItem ("None (Lo-Fi Retro)",     100 + FLUID_INTERP_NONE);
     chInterpCombo.addItem ("Linear (Fast)",          100 + FLUID_INTERP_LINEAR);
     chInterpCombo.addItem ("4th Order (Default)",    100 + FLUID_INTERP_4THORDER);
+   #if (FLUIDSYNTH_VERSION_MAJOR > 2) || (FLUIDSYNTH_VERSION_MAJOR == 2 && FLUIDSYNTH_VERSION_MINOR >= 6)
     chInterpCombo.addItem ("Sinc 11th Order (Mid)",  100 + FLUID_INTERP_MID);
     chInterpCombo.addItem ("Sinc 17th Order (High)", 100 + FLUID_INTERP_HIGH);
+   #else
+    chInterpCombo.addItem ("7th Order (Highest)",    100 + FLUID_INTERP_HIGHEST);
+   #endif
     chInterpCombo.onChange = [this]
     {
         if (! isUpdatingGui && chInterpCombo.getSelectedId() >= 100)
@@ -1050,7 +1054,11 @@ void FSGMExpanderAudioProcessorEditor::syncGuiFromProcessor()
         chBankCombo.addItem (formatBankLabel (sel.bank), bankItemId);
     chBankCombo.setSelectedId (bankItemId, juce::dontSendNotification);
 
-    chInterpCombo.setSelectedId (100 + sel.interpMethod, juce::dontSendNotification);
+    const int interpItemId = 100 + sel.interpMethod;
+    chInterpCombo.setSelectedId (chInterpCombo.indexOfItemId (interpItemId) >= 0
+                                     ? interpItemId
+                                     : (100 + FLUID_INTERP_DEFAULT),
+                                 juce::dontSendNotification);
 
     chPanSlider.setValue        (sel.pan,        juce::dontSendNotification);
     chExpressionSlider.setValue (sel.expression, juce::dontSendNotification);
