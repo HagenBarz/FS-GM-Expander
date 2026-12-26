@@ -5,7 +5,8 @@ name: Build
 # ===========================================================================
 env:
   TARGET_NAME: FSGMExpander        # Must match PLUGIN_TARGET in CMakeLists.txt
-  ARTIFACT_PREFIX: FS-GM-Expander  # Filename prefix
+  PRODUCT_NAME: FS-GM-Expander     # Must match PLUGIN_PRODUCT_NAME in CMakeLists.txt
+  ARTIFACT_PREFIX: FS-GM-Expander  # Archive filename prefix
   RELEASE_TITLE: FS-GM-Expander    # Human-readable GitHub Release title
 
 # ===========================================================================
@@ -62,7 +63,7 @@ jobs:
       - name: Install Linux dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libfluidsynth-dev \
+          sudo apt-get install -y zip pkg-config libfluidsynth-dev \
             libasound2-dev libjack-jackd2-dev ladspa-sdk \
             libfreetype-dev libfontconfig1-dev libx11-dev libxcomposite-dev \
             libxcursor-dev libxext-dev libxi-dev libxinerama-dev libxrandr-dev \
@@ -80,20 +81,111 @@ jobs:
       - name: Build
         run: cmake --build build --config Release --parallel 4
 
-      - name: Package
+      - name: Package (Linux)
         shell: bash
-        working-directory: build/${{ env.TARGET_NAME }}_artefacts/Release
         run: |
+          set -euo pipefail
           BASE="${{ env.ARTIFACT_PREFIX }}-${{ steps.ver.outputs.tag }}-linux-x86_64"
-          ARCHIVE="${BASE}.tar.gz"
-          mkdir -p "$GITHUB_WORKSPACE/dist"
+          ART="build/${{ env.TARGET_NAME }}_artefacts/Release"
+          STAGE="dist/${BASE}"
+          NAME="${{ env.PRODUCT_NAME }}"
 
-          cmake -E tar czf "$GITHUB_WORKSPACE/dist/${ARCHIVE}" LV2 VST3 Standalone
+          mkdir -p "${STAGE}/VST3" "${STAGE}/LV2" "${STAGE}/Standalone"
+          cp -a "${ART}/VST3/${NAME}.vst3" "${STAGE}/VST3/"
+          cp -a "${ART}/LV2/${NAME}.lv2" "${STAGE}/LV2/"
+          cp -a "${ART}/Standalone/${NAME}" "${STAGE}/Standalone/"
+          cp -a README.md LICENSE "${STAGE}/"
 
-          (
-            cd "$GITHUB_WORKSPACE/dist"
-            sha256sum "${ARCHIVE}" > "${BASE}.sha256"
-          )
+          find "${STAGE}/VST3" "${STAGE}/LV2" -type f -name "*.so" -exec strip --strip-unneeded {} +
+          strip "${STAGE}/Standalone/${NAME}"
+          chmod +x "${STAGE}/Standalone/${NAME}"
+
+          {
+            echo '#!/usr/bin/env bash'
+            echo 'set -euo pipefail'
+            printf 'PRODUCT_NAME=%q\n' "${NAME}"
+            cat <<'EOF'
+          SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+          INSTALL_VST3=1
+          INSTALL_LV2=1
+          INSTALL_STANDALONE=1
+          SYSTEM_WIDE=0
+          UNINSTALL=0
+
+          usage() {
+            cat <<USAGE
+          ${PRODUCT_NAME} - Linux Installer
+
+          Usage:
+            ./install.sh                  Install VST3, LV2 & Standalone for current user
+            ./install.sh --vst3-only      Install VST3 only (~/.vst3/Haba the Jut/)
+            ./install.sh --lv2-only       Install LV2 only (~/.lv2/)
+            ./install.sh --uninstall      Remove user installation
+            sudo ./install.sh --system    Install system-wide (/usr/local)
+            sudo ./install.sh --system --uninstall
+                                          Remove system-wide installation
+          USAGE
+          }
+
+          for arg in "$@"; do
+            case "$arg" in
+              --vst3-only) INSTALL_LV2=0; INSTALL_STANDALONE=0 ;;
+              --lv2-only)  INSTALL_VST3=0; INSTALL_STANDALONE=0 ;;
+              --system)    SYSTEM_WIDE=1 ;;
+              --uninstall) UNINSTALL=1 ;;
+              -h|--help)   usage; exit 0 ;;
+              *)           echo "Unknown option: $arg" >&2; usage; exit 1 ;;
+            esac
+          done
+
+          if [[ $SYSTEM_WIDE -eq 1 ]]; then
+            if [[ $(id -u) -ne 0 ]]; then
+              echo "Error: --system requires root privileges (run with sudo)." >&2
+              exit 1
+            fi
+            VST3_DIR="/usr/local/lib/vst3/Haba the Jut"
+            LV2_DIR="/usr/local/lib/lv2"
+            BIN_DIR="/usr/local/bin"
+          else
+            VST3_DIR="${HOME}/.vst3/Haba the Jut"
+            LV2_DIR="${HOME}/.lv2"
+            BIN_DIR="${HOME}/.local/bin"
+          fi
+
+          if [[ $UNINSTALL -eq 1 ]]; then
+            rm -rf "${VST3_DIR}/${PRODUCT_NAME}.vst3"
+            rm -rf "${LV2_DIR}/${PRODUCT_NAME}.lv2"
+            rm -f  "${BIN_DIR}/${PRODUCT_NAME}"
+            rmdir "${VST3_DIR}" 2>/dev/null || true
+            echo "[OK] Removed ${PRODUCT_NAME}."
+            exit 0
+          fi
+
+          if [[ $INSTALL_VST3 -eq 1 ]]; then
+            mkdir -p "${VST3_DIR}"
+            rm -rf "${VST3_DIR}/${PRODUCT_NAME}.vst3"
+            cp -a "${SCRIPT_DIR}/VST3/${PRODUCT_NAME}.vst3" "${VST3_DIR}/"
+            echo "[OK] Installed VST3       -> ${VST3_DIR}/${PRODUCT_NAME}.vst3"
+          fi
+          if [[ $INSTALL_LV2 -eq 1 ]]; then
+            mkdir -p "${LV2_DIR}"
+            rm -rf "${LV2_DIR}/${PRODUCT_NAME}.lv2"
+            cp -a "${SCRIPT_DIR}/LV2/${PRODUCT_NAME}.lv2" "${LV2_DIR}/"
+            echo "[OK] Installed LV2        -> ${LV2_DIR}/${PRODUCT_NAME}.lv2"
+          fi
+          if [[ $INSTALL_STANDALONE -eq 1 ]]; then
+            mkdir -p "${BIN_DIR}"
+            install -m 755 "${SCRIPT_DIR}/Standalone/${PRODUCT_NAME}" "${BIN_DIR}/${PRODUCT_NAME}"
+            echo "[OK] Installed Standalone -> ${BIN_DIR}/${PRODUCT_NAME}"
+          fi
+          echo "Done! Rescan plugins in your DAW."
+          EOF
+          } > "${STAGE}/install.sh"
+          chmod +x "${STAGE}/install.sh"
+
+          (cd dist && zip -r -y "${BASE}.zip" "${BASE}" >/dev/null && sha256sum "${BASE}.zip" > "${BASE}.sha256")
+          rm -rf "${STAGE}"
+          ls -lh "dist/${BASE}.zip" "dist/${BASE}.sha256"
 
       - uses: actions/upload-artifact@v7
         with:
@@ -113,22 +205,76 @@ jobs:
           merge-multiple: true
 
       - name: Upload to GitHub Release
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
+          set -euo pipefail
           RAW="${{ inputs.version }}"
           if [[ -z "$RAW" ]]; then
             RAW="${{ github.ref_name }}"
           fi
           TAG="v${RAW#v}"
+          PREFIX="${{ env.ARTIFACT_PREFIX }}"
+          TITLE="${{ env.RELEASE_TITLE }}"
+          PRODUCT="${{ env.PRODUCT_NAME }}"
+
+          cat > release-notes.md <<EOF
+          # ${TITLE} ${TAG}
+
+          Linux release of **${TITLE}** with prebuilt LV2, VST3, and Standalone binaries.
+
+          > For a full feature overview, screenshots, and build-from-source instructions, see the [README](https://github.com/${GH_REPO}#readme).
+
+          ## Downloads
+
+          The archive includes a matching \`.sha256\` checksum file, \`LICENSE\`, \`README.md\`, and \`install.sh\`.
+
+          | Platform | Archive | Checksum | Included Formats |
+          | :--- | :--- | :--- | :--- |
+          | Linux (\`x86_64\`) | \`${PREFIX}-${TAG}-linux-x86_64.zip\` | \`${PREFIX}-${TAG}-linux-x86_64.sha256\` | LV2, VST3, Standalone |
+
+          ### Runtime Requirements
+          - Linux \`x86_64\` (built on Ubuntu 24.04)
+          - **FluidSynth** runtime library (\`libfluidsynth3\` on Debian/Ubuntu, \`fluidsynth\` on Arch/Fedora)
+          - Any General MIDI SoundFont (\`.sf2\` / \`.sf3\`)
+
+          ## Installation
+
+          ### Linux (\`x86_64\`)
+          \`\`\`bash
+          unzip ${PREFIX}-${TAG}-linux-x86_64.zip
+          cd ${PREFIX}-${TAG}-linux-x86_64
+          ./install.sh
+          \`\`\`
+          *(Supports \`--vst3-only\`, \`--lv2-only\`, \`--uninstall\`, and \`sudo ./install.sh --system\`.)*
+
+          Manual target paths:
+          - VST3: \`~/.vst3/Haba the Jut/\`
+          - LV2: \`~/.lv2/\`
+          - Standalone: \`~/.local/bin/${PRODUCT}\`
+
+          ## Verifying Checksums
+
+          \`\`\`bash
+          sha256sum -c ${PREFIX}-${TAG}-linux-x86_64.sha256
+          \`\`\`
+          EOF
 
           if gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
+            while IFS= read -r asset; do
+              [[ -n "$asset" ]] || continue
+              if [[ ! -f "release-artifacts/${asset}" ]]; then
+                gh release delete-asset "$TAG" "$asset" --repo "$GH_REPO" --yes
+              fi
+            done < <(gh release view "$TAG" --repo "$GH_REPO" --json assets --jq '.assets[].name')
             gh release upload "$TAG" release-artifacts/* --repo "$GH_REPO" --clobber
+            gh release edit "$TAG" --repo "$GH_REPO" --title "${TITLE} ${TAG}" --notes-file release-notes.md
           else
             gh release create "$TAG" release-artifacts/* \
               --repo "$GH_REPO" \
               --target "${{ github.sha }}" \
-              --title "${{ env.RELEASE_TITLE }} ${TAG}" \
-              --generate-notes
+              --title "${TITLE} ${TAG}" \
+              --notes-file release-notes.md
           fi

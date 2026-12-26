@@ -7,10 +7,10 @@ Designed like a classic 19" hardware GM/GS sound module, it combines an immediat
 ## Screenshots
 
 ### 16-Channel Rack & Channel Inspector
-![FS-GM-Expander – Channel Inspector](screenshot-channel.png)
+![FS-GM-Expander – Channel Inspector](docs/screenshot-channel.png)
 
 ### Global FX & Synthesis Engine (`All->Aux` Multi-Out Mode Active)
-![FS-GM-Expander – Global FX & Synth Engine](screenshot-fx.png)
+![FS-GM-Expander – Global FX & Synth Engine](docs/screenshot-fx.png)
 
 ---
 
@@ -45,7 +45,40 @@ Designed like a classic 19" hardware GM/GS sound module, it combines an immediat
 
 ---
 
-## Requirements & Building (Linux)
+## Downloads & Installation
+
+Prebuilt Linux (`x86_64`) binaries are available on the [Releases](https://github.com/HagenBarz/FS-GM-Expander/releases) page as a `.zip` archive with a matching `.sha256` checksum file.
+
+### Runtime Requirements
+
+- Linux `x86_64` (built on Ubuntu 24.04)
+- **FluidSynth** runtime library installed on the system (`libfluidsynth3` on Debian/Ubuntu, `fluidsynth` on Arch/Fedora)
+- Any General MIDI SoundFont (`.sf2` / `.sf3`)
+
+### Linux (`x86_64`)
+
+```bash
+unzip FS-GM-Expander-vX.Y.Z-linux-x86_64.zip
+cd FS-GM-Expander-vX.Y.Z-linux-x86_64
+./install.sh
+```
+
+Supports `--vst3-only`, `--lv2-only`, `--uninstall`, and `sudo ./install.sh --system`.
+
+Manual plugin folders:
+- **VST3:** `~/.vst3/Haba the Jut/`
+- **LV2:** `~/.lv2/`
+- **Standalone:** `~/.local/bin/FS-GM-Expander`
+
+### Verifying Checksums
+
+```bash
+sha256sum -c FS-GM-Expander-vX.Y.Z-linux-x86_64.sha256
+```
+
+---
+
+## Building from Source (Linux)
 
 ### Dependencies
 
@@ -65,14 +98,7 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release --parallel
 ```
 
-The built plugins are written to `build/FSGMExpander_artefacts/Release/`. To automatically copy plugins to your user plugin directory after building, add `-DPLUGIN_COPY_AFTER_BUILD=ON`.
-
-### Projucer LinuxMakefile (Alternative)
-
-```bash
-cd Builds/LinuxMakefile
-make CONFIG=Release -j$(nproc)
-```
+The built plugins are written to `build/FSGMExpander_artefacts/Release/`. To automatically copy plugins to your plugin directories after building (including VST3 into `~/.vst3/Haba the Jut/`), add `-DPLUGIN_COPY_AFTER_BUILD=ON`.
 
 ---
 
@@ -95,7 +121,7 @@ All plugin source code in `Source/` was written specifically for **FS-GM-Expande
 
 ## License
 
-Because this project uses the open-source edition of the **JUCE** framework alongside **FluidSynth** (LGPL-2.1+), it is distributed under the **GNU General Public License v3.0 (GPL-3.0)**.
+Because this project uses the open-source edition of the **JUCE** framework alongside **FluidSynth** (LGPL-2.1+), it is distributed under the **[GNU General Public License v3.0 (GPL-3.0)](LICENSE)**.
 
 ---
 
