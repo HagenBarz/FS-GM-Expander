@@ -120,11 +120,16 @@ FSGMExpanderAudioProcessorEditor::FSGMExpanderAudioProcessorEditor (FSGMExpander
     auditionButton.onClick = [this] { audioProcessor.triggerAuditionNote (selectedChannel); };
     addAndMakeVisible (auditionButton);
 
+    const bool isStandalone = (audioProcessor.wrapperType == juce::AudioProcessor::wrapperType_Standalone);
+
     allToAuxButton.setClickingTogglesState (true);
     allToAuxButton.setColour (juce::TextButton::buttonColourId,   juce::Colour (0xff263042));
     allToAuxButton.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff2e9e6b));
     allToAuxButton.setColour (juce::TextButton::textColourOnId,   juce::Colours::white);
-    allToAuxButton.setTooltip ("Route all 16 MIDI channels to their individual Stereo Aux Outputs (Out 3/4 .. 33/34) in REAPER");
+    allToAuxButton.setEnabled (! isStandalone);
+    allToAuxButton.setTooltip (isStandalone
+        ? "Multi-Bus Aux Outputs are only available in DAW plugin formats (LV2 / VST3); Standalone outputs Stereo Master"
+        : "Route all 16 MIDI channels to their individual Stereo Aux Outputs (Out 3/4 .. 33/34) in REAPER");
     allToAuxButton.onClick = [this]
     {
         if (! isUpdatingGui)
@@ -378,6 +383,9 @@ FSGMExpanderAudioProcessorEditor::FSGMExpanderAudioProcessorEditor (FSGMExpander
     chAuxOutButton.setRadioGroupId (103);
     chAuxOutButton.setColour (juce::TextButton::buttonColourId,   juce::Colour (0xff222834));
     chAuxOutButton.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff2e9e6b));
+    chAuxOutButton.setEnabled (! isStandalone);
+    if (isStandalone)
+        chAuxOutButton.setTooltip ("Multi-Bus Aux Outputs are only available in DAW plugin formats (LV2 / VST3); Standalone outputs Stereo Master");
     chAuxOutButton.onClick = [this]
     {
         if (! isUpdatingGui && chAuxOutButton.getToggleState())
@@ -667,6 +675,7 @@ FSGMExpanderAudioProcessorEditor::FSGMExpanderAudioProcessorEditor (FSGMExpander
 FSGMExpanderAudioProcessorEditor::~FSGMExpanderAudioProcessorEditor()
 {
     stopTimer();
+    fileChooser.reset();
 }
 
 //==============================================================================
@@ -797,19 +806,23 @@ void FSGMExpanderAudioProcessorEditor::openSoundFontFileChooser()
         initialDir,
         "*.sf2;*.sf3;*.SF2;*.SF3");
 
-    const auto flags = juce::FileBrowserComponent::openMode
-                     | juce::FileBrowserComponent::canSelectFiles;
+    const auto chooserFlags = juce::FileBrowserComponent::openMode
+                            | juce::FileBrowserComponent::canSelectFiles;
 
-    fileChooser->launchAsync (flags, [this] (const juce::FileChooser& fc)
+    juce::Component::SafePointer<FSGMExpanderAudioProcessorEditor> safeThis (this);
+    fileChooser->launchAsync (chooserFlags, [safeThis] (const juce::FileChooser& fc)
     {
+        if (safeThis == nullptr)
+            return;
+
         const auto result = fc.getResult();
         if (result.existsAsFile())
         {
-            if (audioProcessor.loadSoundFont (result))
+            if (safeThis->audioProcessor.loadSoundFont (result))
             {
-                rebuildSoundFontFolderCombo();
-                rebuildBankAndPresetLists();
-                syncGuiFromProcessor();
+                safeThis->rebuildSoundFontFolderCombo();
+                safeThis->rebuildBankAndPresetLists();
+                safeThis->syncGuiFromProcessor();
             }
         }
     });
@@ -823,6 +836,7 @@ void FSGMExpanderAudioProcessorEditor::rebuildSoundFontFolderCombo()
     sfFolderCombo.clear (juce::dontSendNotification);
 
     const juce::String currentPath = audioProcessor.getCurrentSoundFontPath();
+    lastSyncedSoundFontPath        = currentPath;
     int selectedId = 0;
 
     for (size_t i = 0; i < folderSoundFonts.size(); ++i)
@@ -880,8 +894,10 @@ void FSGMExpanderAudioProcessorEditor::rebuildPresetComboForChannel (int ch)
 {
     const juce::ScopedValueSetter<bool> svs (isUpdatingGui, true);
 
-    auto& combo    = rows[static_cast<size_t> (ch)].presetCombo;
+    auto& row      = rows[static_cast<size_t> (ch)];
+    auto& combo    = row.presetCombo;
     const auto& st = audioProcessor.getChannelState (ch);
+    row.displayedBank = st.bank;
     combo.clear (juce::dontSendNotification);
 
     if (! cachedPresets.empty())
@@ -931,10 +947,11 @@ void FSGMExpanderAudioProcessorEditor::rebuildPresetComboForChannel (int ch)
 
 void FSGMExpanderAudioProcessorEditor::selectPresetForChannel (int ch, int bank, int program)
 {
-    auto& combo = rows[static_cast<size_t> (ch)].presetCombo;
+    auto& row   = rows[static_cast<size_t> (ch)];
+    auto& combo = row.presetCombo;
     const int targetId = encodePresetItemId (bank, program);
 
-    if (combo.indexOfItemId (targetId) < 0)
+    if (row.displayedBank != bank || combo.indexOfItemId (targetId) < 0)
         rebuildPresetComboForChannel (ch);
 
     if (combo.indexOfItemId (targetId) >= 0)
@@ -975,15 +992,13 @@ void FSGMExpanderAudioProcessorEditor::syncGuiFromProcessor()
 {
     const juce::ScopedValueSetter<bool> svs (isUpdatingGui, true);
 
-    const auto currentPresets = audioProcessor.getPresets();
-    if (currentPresets.size() != cachedPresets.size())
+    const juce::String currentPath = audioProcessor.getCurrentSoundFontPath();
+    const auto currentPresets      = audioProcessor.getPresets();
+    if (currentPath != lastSyncedSoundFontPath || currentPresets.size() != cachedPresets.size())
     {
+        lastSyncedSoundFontPath = currentPath;
         rebuildSoundFontFolderCombo();
         rebuildBankAndPresetLists();
-    }
-    else
-    {
-        rebuildSoundFontFolderCombo();
     }
 
     allToAuxButton.setToggleState (audioProcessor.areAllChannelsRoutedToAux(), juce::dontSendNotification);

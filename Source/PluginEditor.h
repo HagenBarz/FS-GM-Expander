@@ -53,6 +53,7 @@ private:
         juce::Slider volumeSlider;
         juce::Rectangle<float> ledBounds;
         float ledLevel = 0.0f;
+        int displayedBank = -1;
     };
 
     FSGMExpanderAudioProcessor& audioProcessor;
@@ -164,6 +165,7 @@ private:
     std::vector<juce::File> folderSoundFonts;
     std::vector<PresetInfo> cachedPresets;
     std::vector<int> cachedBanks;
+    juce::String lastSyncedSoundFontPath { "<uninitialized>" };
     std::unique_ptr<juce::FileChooser> fileChooser;
     bool isUpdatingGui = false;
 

@@ -28,6 +28,8 @@ struct ChannelState
     bool isDrum = false;            // false = Melodic, true = Drum (default true on Ch 10)
     bool routeToAux = false;        // false = Master (Out 1/2), true = Aux CH 01..16
     int bank = 0;                   // 0 for Ch 1-9 & 11-16, 128 for Ch 10
+    int bankMsb = 0;                // CC 0 (0-127)
+    int bankLsb = 0;                // CC 32 (0-127)
     int program = 0;                // 0-127
     int volume = 100;               // CC 7 (0-127)
     int pan = 64;                   // CC 10 (0-127, 64 = Center)
@@ -59,6 +61,8 @@ struct ChannelState
         isDrum         = (channelIndex == 9);
         routeToAux     = false;
         bank           = isDrum ? 128 : 0;
+        bankMsb        = 0;
+        bankLsb        = 0;
         program        = 0;
         volume         = 100;
         pan            = 64;
@@ -101,7 +105,8 @@ struct GlobalFxState
 };
 
 //==============================================================================
-class FSGMExpanderAudioProcessor  : public juce::AudioProcessor
+class FSGMExpanderAudioProcessor  : public juce::AudioProcessor,
+                                    private juce::MidiInputCallback
 {
 public:
     //==============================================================================
@@ -116,6 +121,7 @@ public:
     bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
    #endif
 
+    using juce::AudioProcessor::processBlock;
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
 
     //==============================================================================
@@ -166,6 +172,7 @@ public:
     bool areAllChannelsRoutedToAux() const;
 
     void setChannelBank (int channelIndex, int bank);
+    void setChannelProgram (int channelIndex, int program);
     void setChannelPreset (int channelIndex, int bank, int program);
     void setChannelVolume (int channelIndex, int volume);
     void setChannelPan (int channelIndex, int pan);
@@ -225,7 +232,8 @@ public:
 private:
     //==============================================================================
     static BusesProperties createBusesProperties();
-    void initPropertiesFile();
+    static juce::PropertiesFile::Options getPropertiesFileOptions();
+    void loadInitialSoundFontFromProperties();
     void saveLastSoundFontToProperties (const juce::File& file);
     void initFluidSynth (double sampleRate);
     void cleanupFluidSynth();
@@ -233,23 +241,28 @@ private:
     void applyAllChannelStatesToSynth();
     void applyChannelStateToSynth (int channelIndex);
     void applyChannelGeneratorsToSynth (int channelIndex);
+    int resolveBankForChannel (int channelIndex, int requestedBank) const;
+    void selectPresetOnSynth (int channelIndex);
     void syncChannelStatesFromSynth();
     void updatePresetListFromLoadedSoundFont();
     bool isChannelAudible (int channelIndex) const;
     void handleMidiEvent (const juce::MidiMessage& msg);
     void renderFluidSynthSegment (juce::AudioBuffer<float>& buffer, int startSample, int numFrames);
     void stopActiveAuditionNotes();
+    void initStandaloneVirtualMidiInput();
+    void handleIncomingMidiMessage (juce::MidiInput* source, const juce::MidiMessage& message) override;
 
     fluid_settings_t* settings = nullptr;
     fluid_synth_t* synth = nullptr;
     mutable juce::CriticalSection synthLock;
 
+    std::unique_ptr<juce::MidiInput> standaloneVirtualMidiInput;
+    juce::MidiMessageCollector standaloneMidiCollector;
+
     int currentSfontId = -1;
     juce::String currentSfontPath;
     juce::String lastSoundFontFolder;
     std::vector<PresetInfo> presets;
-
-    std::unique_ptr<juce::PropertiesFile> appProperties;
 
     std::array<ChannelState, 16> channels;
     GlobalFxState globalFx;

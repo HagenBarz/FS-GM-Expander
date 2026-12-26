@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="UTF-8"?>
 
 <JUCERPROJECT id="ow2EwP" name="FS-GM-Expander" projectType="audioplug" useAppConfig="0"
-              addUsingNamespaceToJuceHeader="0" jucerFormatVersion="1" companyName="Hagen Barz"
-              companyWebsite="hagenbarz.de" companyEmail="mail@hagenbarz.de"
-              pluginFormats="buildStandalone,buildVST3" pluginCharacteristicsValue="pluginIsSynth,pluginProducesMidiOut,pluginWantsMidiIn"
-              pluginCode="FSGM">
+              addUsingNamespaceToJuceHeader="0" jucerFormatVersion="1" companyName="Haba the Jut"
+              companyWebsite="https://hagenbarz.de" companyEmail="mail@hagenbarz.de"
+              pluginFormats="buildLV2,buildStandalone,buildVST3" pluginCharacteristicsValue="pluginIsSynth,pluginProducesMidiOut,pluginWantsMidiIn"
+              pluginCode="FSGM" version="1.0" pluginManufacturerCode="HbTJ">
   <MAINGROUP id="BiEXoi" name="FS-GM-Expander">
     <GROUP id="{8D9C2E52-E58C-A8F2-F38A-0DCA48BD0E15}" name="Source">
       <FILE id="dblHwN" name="PluginProcessor.cpp" compile="1" resource="0"
@@ -37,9 +37,10 @@
   <EXPORTFORMATS>
     <LINUX_MAKE targetFolder="Builds/LinuxMakefile" externalLibraries="fluidsynth">
       <CONFIGURATIONS>
-        <CONFIGURATION isDebug="1" name="Debug" targetName="FS-GM-Expander" vst3BinaryLocation="$(HOME)'/.vst3/Hagen Barz'"/>
-        <CONFIGURATION isDebug="0" name="Release" targetName="FS-GM-Expander" vst3BinaryLocation="$(HOME)'/.vst3/Hagen Barz'"
-                       extraLinkerFlags="-flto"/>
+        <CONFIGURATION isDebug="0" name="Debug" targetName="FS-GM-Expander" vst3BinaryLocation="$(HOME)'/.vst3/Haba the Jut'"
+                       extraLinkerFlags="-flto" linkTimeOptimisation="1" optimisation="3"/>
+        <CONFIGURATION isDebug="0" name="Release" targetName="FS-GM-Expander" vst3BinaryLocation="$(HOME)'/.vst3/Haba the Jut'"
+                       extraLinkerFlags="-flto" linkTimeOptimisation="1"/>
       </CONFIGURATIONS>
       <MODULEPATHS>
         <MODULEPATH id="juce_audio_basics" path="../../../git/JUCE/modules"/>

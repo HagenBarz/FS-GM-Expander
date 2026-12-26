@@ -1,6 +1,6 @@
 # FS-GM-Expander
 
-**FS-GM-Expander** is a 16-channel multitimbral General MIDI SoundFont (`.sf2` / `.sf3`) synthesizer plugin (VST3 & Standalone) built with **JUCE** and **FluidSynth 2.x**.
+**FS-GM-Expander** is a 16-channel multitimbral General MIDI SoundFont (`.sf2` / `.sf3`) synthesizer plugin for Linux (LV2, VST3 & Standalone) built with **JUCE** and **FluidSynth 2.x**.
 
 Designed like a classic 19" hardware GM/GS sound module, it combines an immediate 16-channel rack overview on the left with a switchable **Channel Inspector** and **Global FX & Synth Engine** panel on the right.
 
@@ -32,25 +32,42 @@ Designed like a classic 19" hardware GM/GS sound module, it combines an immediat
 - **Workflow & Persistence**:
   - Remembers the last used SoundFont file and folder across sessions and provides a `<` [Folder SoundFont Dropdown] `>` switcher in the top bar.
   - Built-in `Test Note` audition button (plays a C-major triad on melodic channels or Kick/Snare/Hi-Hat on drum channels).
-  - Full DAW state serialization (`getStateInformation` / `setStateInformation`) and GM/GS SysEx support.
+  - Full DAW state serialization (`getStateInformation` / `setStateInformation`), GM1/GM2/GS/XG Bank Select + Program Change support, and GM/GS SysEx support.
+  - In Standalone mode, creates a dedicated ALSA Sequencer MIDI input node (`FS-GM-Expander`) visible in `qpwgraph` alongside standard JUCE MIDI inputs.
+
+---
+
+## Formats
+
+- LV2 (Linux — recommended for DAWs when using MIDI Program Changes)
+- VST3 (Linux)
+- Standalone (Linux)
 
 ---
 
 ## Requirements & Building (Linux)
 
 ### Dependencies
-- **JUCE** (8.x)
-- **FluidSynth** development libraries (`libfluidsynth-dev` / `fluidsynth`)
-- Standard Linux audio/GUI build dependencies (`alsa`, `freetype2`, `fontconfig`, `x11`, `xext`, `xrandr`, `xinerama`, `xcursor`, `curl`, `webkit2gtk` / `gtk+-3.0` as configured in JUCE)
 
-### Build Instructions
+- CMake 3.22+
+- A C++17 compiler (GCC or Clang)
+- `pkg-config`
+- **FluidSynth** development libraries (`libfluidsynth-dev` / `fluidsynth`)
+- **JUCE 9** (fetched automatically via CMake `FetchContent`, or pass a local checkout via `-DJUCE_DIR=/path/to/JUCE`)
+- Standard Linux audio/GUI development libraries (`libasound2-dev`, `libfreetype-dev`, `libfontconfig1-dev`, X11 dev packages)
+
+### CMake (Recommended)
+
+Configure and build (Release):
 
 ```bash
-cd Builds/LinuxMakefile
-make -j$(nproc)
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release --parallel
 ```
 
-For a release build with Link-Time Optimization (`-flto`):
+The built plugins are written to `build/FSGMExpander_artefacts/Release/`. To automatically copy plugins to your user plugin directory after building, add `-DPLUGIN_COPY_AFTER_BUILD=ON`.
+
+### Projucer LinuxMakefile (Alternative)
 
 ```bash
 cd Builds/LinuxMakefile

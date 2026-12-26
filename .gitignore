@@ -7,6 +7,10 @@ Builds/**/*.so
 Builds/**/*.vst3/
 Builds/**/pre_build/
 
+# CMake build directories
+build/
+build-cmake/
+
 # IDE & OS files
 .vscode/
 .idea/

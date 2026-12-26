@@ -36,49 +36,74 @@ FSGMExpanderAudioProcessor::FSGMExpanderAudioProcessor()
         channels[static_cast<size_t> (ch)].midiActivity.store (0.0f, std::memory_order_relaxed);
     }
 
-    initPropertiesFile();
     initFluidSynth (currentSampleRate);
+    loadInitialSoundFontFromProperties();
 
-    // Auto-load last used SoundFont if saved in user properties
-    if (appProperties != nullptr)
-    {
-        const juce::String savedSf = appProperties->getValue ("lastSoundFontFile", {});
-        if (savedSf.isNotEmpty())
-        {
-            const juce::File sfFile (savedSf);
-            if (sfFile.existsAsFile())
-                loadSoundFont (sfFile);
-        }
-    }
+    standaloneMidiCollector.reset (currentSampleRate);
+    initStandaloneVirtualMidiInput();
 }
 
 FSGMExpanderAudioProcessor::~FSGMExpanderAudioProcessor()
 {
+    if (standaloneVirtualMidiInput != nullptr)
+    {
+        standaloneVirtualMidiInput->stop();
+        standaloneVirtualMidiInput.reset();
+    }
+
     cleanupFluidSynth();
 }
 
+void FSGMExpanderAudioProcessor::initStandaloneVirtualMidiInput()
+{
+   #if JUCE_LINUX || JUCE_BSD || JUCE_MAC
+    if (wrapperType == wrapperType_Standalone && standaloneVirtualMidiInput == nullptr)
+    {
+        standaloneVirtualMidiInput = juce::MidiInput::createNewDevice ("FS-GM-Expander", this);
+        if (standaloneVirtualMidiInput != nullptr)
+            standaloneVirtualMidiInput->start();
+    }
+   #endif
+}
+
+void FSGMExpanderAudioProcessor::handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage& message)
+{
+    standaloneMidiCollector.addMessageToQueue (message);
+}
+
 //==============================================================================
-void FSGMExpanderAudioProcessor::initPropertiesFile()
+juce::PropertiesFile::Options FSGMExpanderAudioProcessor::getPropertiesFileOptions()
 {
     juce::PropertiesFile::Options opts;
-    opts.applicationName     = "FS-GM-Expander";
-    opts.filenameSuffix      = "settings";
-    opts.folderName          = "Hagen Barz";
-    opts.osxLibrarySubFolder = "Application Support";
+    opts.applicationName          = "FS-GM-Expander";
+    opts.filenameSuffix           = "settings";
+    opts.folderName               = "Hagen Barz";
+    opts.osxLibrarySubFolder      = "Application Support";
+    opts.millisecondsBeforeSaving = 0; // Write immediately without starting a juce::Timer
+    return opts;
+}
 
-    appProperties = std::make_unique<juce::PropertiesFile> (opts);
-    lastSoundFontFolder = appProperties->getValue ("lastSoundFontFolder", "/usr/share/soundfonts");
+void FSGMExpanderAudioProcessor::loadInitialSoundFontFromProperties()
+{
+    juce::PropertiesFile props (getPropertiesFileOptions());
+    lastSoundFontFolder = props.getValue ("lastSoundFontFolder", "/usr/share/soundfonts");
+
+    const juce::String savedSf = props.getValue ("lastSoundFontFile", {});
+    if (savedSf.isNotEmpty())
+    {
+        const juce::File sfFile (savedSf);
+        if (sfFile.existsAsFile())
+            loadSoundFont (sfFile);
+    }
 }
 
 void FSGMExpanderAudioProcessor::saveLastSoundFontToProperties (const juce::File& file)
 {
     lastSoundFontFolder = file.getParentDirectory().getFullPathName();
-    if (appProperties != nullptr)
-    {
-        appProperties->setValue ("lastSoundFontFolder", lastSoundFontFolder);
-        appProperties->setValue ("lastSoundFontFile",   file.getFullPathName());
-        appProperties->saveIfNeeded();
-    }
+    juce::PropertiesFile props (getPropertiesFileOptions());
+    props.setValue ("lastSoundFontFolder", lastSoundFontFolder);
+    props.setValue ("lastSoundFontFile",   file.getFullPathName());
+    props.saveIfNeeded();
 }
 
 juce::File FSGMExpanderAudioProcessor::getLastSoundFontFolder() const
@@ -137,6 +162,12 @@ void FSGMExpanderAudioProcessor::initFluidSynth (double sampleRate)
 
     currentSampleRate = juce::jlimit (8000.0, 96000.0, sampleRate);
 
+    // Disable FluidSynth's standalone audio driver probing (JACK, PipeWire, PulseAudio,
+    // ALSA, PortAudio, SDL3) so it never initializes conflicting audio backends or
+    // spawns driver threads inside the DAW host process.
+    static const char* noAudioDrivers[] = { nullptr };
+    fluid_audio_driver_register (noAudioDrivers);
+
     settings = new_fluid_settings();
     if (settings != nullptr)
     {
@@ -178,6 +209,8 @@ void FSGMExpanderAudioProcessor::cleanupFluidSynth()
 
     if (synth != nullptr)
     {
+        fluid_synth_all_notes_off (synth, -1);
+        fluid_synth_all_sounds_off (synth, -1);
         delete_fluid_synth (synth);
         synth = nullptr;
     }
@@ -346,6 +379,125 @@ void FSGMExpanderAudioProcessor::applyChannelGeneratorsToSynth (int ch)
     fluid_synth_set_gen (synth, ch, GEN_VOLENVRELEASE, releaseOffsetTc);
 }
 
+int FSGMExpanderAudioProcessor::resolveBankForChannel (int ch, int requestedBank) const
+{
+    if (ch < 0 || ch >= 16)
+        return juce::jmax (0, requestedBank);
+
+    const auto& st = channels[static_cast<size_t> (ch)];
+    const int fallbackBank = st.isDrum ? 128 : 0;
+
+    if (presets.empty())
+        return st.isDrum ? 128 : juce::jmax (0, requestedBank);
+
+    for (const auto& p : presets)
+    {
+        if (p.bank == requestedBank)
+            return requestedBank;
+    }
+
+    return fallbackBank;
+}
+
+void FSGMExpanderAudioProcessor::selectPresetOnSynth (int ch)
+{
+    if (synth == nullptr || ch < 0 || ch >= 16)
+        return;
+
+    auto& st = channels[static_cast<size_t> (ch)];
+    fluid_synth_set_channel_type (synth, ch, st.isDrum ? CHANNEL_TYPE_DRUM : CHANNEL_TYPE_MELODIC);
+
+    if (currentSfontId >= 0)
+    {
+        int targetBank = st.bank;
+        int targetProg = juce::jlimit (0, 127, st.program);
+
+        if (! presets.empty())
+        {
+            auto hasPreset = [this] (int b, int pr) -> bool
+            {
+                for (const auto& p : presets)
+                    if (p.bank == b && p.program == pr)
+                        return true;
+                return false;
+            };
+
+            if (! hasPreset (targetBank, targetProg))
+            {
+                if (st.isDrum || targetBank == 128)
+                {
+                    if (hasPreset (128, targetProg))
+                    {
+                        targetBank = 128;
+                    }
+                    else if (hasPreset (128, 0))
+                    {
+                        targetBank = 128;
+                        targetProg = 0;
+                    }
+                    else
+                    {
+                        for (const auto& p : presets)
+                        {
+                            if (p.bank == 128)
+                            {
+                                targetBank = 128;
+                                targetProg = p.program;
+                                break;
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    if (hasPreset (0, targetProg))
+                    {
+                        targetBank = 0;
+                    }
+                    else
+                    {
+                        bool foundAny = false;
+                        for (const auto& p : presets)
+                        {
+                            if (p.bank != 128 && p.program == targetProg)
+                            {
+                                targetBank = p.bank;
+                                foundAny = true;
+                                break;
+                            }
+                        }
+                        if (! foundAny && hasPreset (0, 0))
+                        {
+                            targetBank = 0;
+                            targetProg = 0;
+                        }
+                    }
+                }
+            }
+        }
+
+        st.bank    = targetBank;
+        st.program = targetProg;
+
+        if (fluid_synth_program_select (synth, ch, currentSfontId, st.bank, st.program) == FLUID_FAILED)
+        {
+            const int fallbackBank = st.isDrum ? 128 : 0;
+            if (fluid_synth_program_select (synth, ch, currentSfontId, fallbackBank, st.program) == FLUID_OK)
+                st.bank = fallbackBank;
+            else if (st.isDrum && fluid_synth_program_select (synth, ch, currentSfontId, 128, 0) == FLUID_OK)
+            {
+                st.bank    = 128;
+                st.program = 0;
+            }
+        }
+    }
+    else
+    {
+        fluid_synth_bank_select (synth, ch, st.bank);
+        fluid_synth_program_change (synth, ch, st.program);
+    }
+}
+
 void FSGMExpanderAudioProcessor::applyChannelStateToSynth (int ch)
 {
     if (synth == nullptr || ch < 0 || ch >= 16)
@@ -359,17 +511,7 @@ void FSGMExpanderAudioProcessor::applyChannelStateToSynth (int ch)
                                                : FLUID_CHANNEL_MODE_OMNIOFF_POLY,
                                    1);
 
-    fluid_synth_set_channel_type (synth, ch, st.isDrum ? CHANNEL_TYPE_DRUM : CHANNEL_TYPE_MELODIC);
-
-    if (currentSfontId >= 0)
-    {
-        fluid_synth_program_select (synth, ch, currentSfontId, st.bank, st.program);
-    }
-    else
-    {
-        fluid_synth_bank_select (synth, ch, st.bank);
-        fluid_synth_program_change (synth, ch, st.program);
-    }
+    selectPresetOnSynth (ch);
 
     fluid_synth_cc (synth, ch, 7,  juce::jlimit (0, 127, st.volume));
     fluid_synth_cc (synth, ch, 10, juce::jlimit (0, 127, st.pan));
@@ -553,15 +695,16 @@ void FSGMExpanderAudioProcessor::setChannelRouteToAux (int ch, bool routeToAux)
         return;
 
     const juce::ScopedLock sl (synthLock);
-    channels[static_cast<size_t> (ch)].routeToAux = routeToAux;
+    channels[static_cast<size_t> (ch)].routeToAux = (wrapperType == wrapperType_Standalone) ? false : routeToAux;
     stateChangedForGui.store (true, std::memory_order_release);
 }
 
 void FSGMExpanderAudioProcessor::setAllChannelsRouteToAux (bool routeToAux)
 {
     const juce::ScopedLock sl (synthLock);
+    const bool effectiveRoute = (wrapperType == wrapperType_Standalone) ? false : routeToAux;
     for (int ch = 0; ch < 16; ++ch)
-        channels[static_cast<size_t> (ch)].routeToAux = routeToAux;
+        channels[static_cast<size_t> (ch)].routeToAux = effectiveRoute;
     stateChangedForGui.store (true, std::memory_order_release);
 }
 
@@ -611,6 +754,25 @@ void FSGMExpanderAudioProcessor::setChannelBank (int ch, int bank)
     stateChangedForGui.store (true, std::memory_order_release);
 }
 
+void FSGMExpanderAudioProcessor::setChannelProgram (int ch, int program)
+{
+    if (ch < 0 || ch >= 16)
+        return;
+
+    const int prog = juce::jlimit (0, 127, program);
+    {
+        const juce::ScopedLock sl (synthLock);
+        auto& st   = channels[static_cast<size_t> (ch)];
+        st.program = prog;
+        if (synth != nullptr)
+        {
+            selectPresetOnSynth (ch);
+            applyChannelGeneratorsToSynth (ch);
+        }
+    }
+    stateChangedForGui.store (true, std::memory_order_release);
+}
+
 void FSGMExpanderAudioProcessor::setChannelPreset (int ch, int bank, int program)
 {
     if (ch < 0 || ch >= 16)
@@ -624,14 +786,7 @@ void FSGMExpanderAudioProcessor::setChannelPreset (int ch, int bank, int program
 
     if (synth != nullptr)
     {
-        fluid_synth_set_channel_type (synth, ch, st.isDrum ? CHANNEL_TYPE_DRUM : CHANNEL_TYPE_MELODIC);
-        if (currentSfontId >= 0)
-            fluid_synth_program_select (synth, ch, currentSfontId, st.bank, st.program);
-        else
-        {
-            fluid_synth_bank_select (synth, ch, st.bank);
-            fluid_synth_program_change (synth, ch, st.program);
-        }
+        selectPresetOnSynth (ch);
         applyChannelGeneratorsToSynth (ch);
     }
 }
@@ -1088,6 +1243,9 @@ void FSGMExpanderAudioProcessor::prepareToPlay (double sampleRate, int samplesPe
     const double clampedRate = juce::jlimit (8000.0, 96000.0, sampleRate);
     if (synth == nullptr || std::abs (clampedRate - currentSampleRate) > 1.0)
         initFluidSynth (clampedRate);
+
+    standaloneMidiCollector.reset (clampedRate);
+    initStandaloneVirtualMidiInput();
 }
 
 void FSGMExpanderAudioProcessor::releaseResources()
@@ -1157,11 +1315,7 @@ void FSGMExpanderAudioProcessor::handleMidiEvent (const juce::MidiMessage& msg)
     else if (msg.isProgramChange())
     {
         st.program = juce::jlimit (0, 127, msg.getProgramChangeNumber());
-        if (currentSfontId >= 0)
-            fluid_synth_program_select (synth, ch, currentSfontId, st.bank, st.program);
-        else
-            fluid_synth_program_change (synth, ch, st.program);
-
+        selectPresetOnSynth (ch);
         applyChannelGeneratorsToSynth (ch);
         stateChangedForGui.store (true, std::memory_order_release);
     }
@@ -1187,15 +1341,65 @@ void FSGMExpanderAudioProcessor::handleMidiEvent (const juce::MidiMessage& msg)
             return;
         }
 
-        fluid_synth_cc (synth, ch, cc, val);
-
         if (cc == 0)
         {
-            st.bank = (st.isDrum && val == 0) ? 128 : val;
+            st.bankMsb = val;
+            if (val == 120 || val == 127 || val == 128)
+            {
+                st.isDrum = true;
+                st.bank   = 128;
+            }
+            else if (ch == 9 && val == 0)
+            {
+                st.isDrum = true;
+                st.bank   = 128;
+            }
+            else if (val == 121)
+            {
+                if (ch != 9)
+                    st.isDrum = false;
+                st.bank = st.isDrum ? 128 : resolveBankForChannel (ch, st.bankLsb);
+            }
+            else
+            {
+                const int candidate = st.isDrum ? 128 : ((val == 0) ? st.bankLsb : val);
+                st.bank = resolveBankForChannel (ch, candidate);
+            }
+
+            fluid_synth_set_channel_type (synth, ch, st.isDrum ? CHANNEL_TYPE_DRUM : CHANNEL_TYPE_MELODIC);
             fluid_synth_bank_select (synth, ch, st.bank);
+            selectPresetOnSynth (ch);
+            applyChannelGeneratorsToSynth (ch);
             stateChangedForGui.store (true, std::memory_order_release);
+            return;
         }
-        else if (cc == 5)
+
+        if (cc == 32)
+        {
+            st.bankLsb = val;
+            if (st.isDrum || st.bankMsb == 120 || st.bankMsb == 127 || st.bankMsb == 128)
+            {
+                st.bank = 128;
+            }
+            else if (st.bankMsb == 121 || st.bankMsb == 0)
+            {
+                st.bank = resolveBankForChannel (ch, val);
+            }
+            else
+            {
+                st.bank = resolveBankForChannel (ch, st.bankMsb);
+            }
+
+            fluid_synth_bank_select (synth, ch, st.bank);
+            selectPresetOnSynth (ch);
+            applyChannelGeneratorsToSynth (ch);
+            stateChangedForGui.store (true, std::memory_order_release);
+            return;
+        }
+
+        fluid_synth_cc (synth, ch, cc, val);
+
+        if (cc == 5)
         {
             st.portamentoTime = val;
             stateChangedForGui.store (true, std::memory_order_release);
@@ -1300,6 +1504,12 @@ void FSGMExpanderAudioProcessor::renderFluidSynthSegment (juce::AudioBuffer<floa
 
     fluid_synth_process (synth, numFrames, 4, fxPtrs, 32, outPtrs);
 
+    const int totalBufferChannels = buffer.getNumChannels();
+    const int masterOffset        = getChannelIndexInProcessBlockBuffer (false, 0, 0);
+    const int masterBusChans      = getChannelCountOfBus (false, 0);
+    if (masterOffset < 0 || masterBusChans <= 0 || masterOffset + masterBusChans > totalBufferChannels)
+        return;
+
     auto masterBus = getBusBuffer (buffer, false, 0);
     const int masterChans = masterBus.getNumChannels();
     if (masterChans <= 0)
@@ -1325,12 +1535,17 @@ void FSGMExpanderAudioProcessor::renderFluidSynthSegment (juce::AudioBuffer<floa
 
         if (channels[static_cast<size_t> (ch)].routeToAux && auxBusIndex < totalBuses)
         {
-            auto auxBus = getBusBuffer (buffer, false, auxBusIndex);
-            if (auxBus.getNumChannels() >= 2)
+            if (const auto* bus = getBus (false, auxBusIndex); bus != nullptr && bus->isEnabled())
             {
-                auxBus.addFrom (0, startSample, chLeft,  numFrames);
-                auxBus.addFrom (1, startSample, chRight, numFrames);
-                routedToAux = true;
+                const int auxOffset = getChannelIndexInProcessBlockBuffer (false, auxBusIndex, 0);
+                const int auxChans  = bus->getNumberOfChannels();
+                if (auxOffset >= 0 && auxChans >= 2 && auxOffset + auxChans <= totalBufferChannels)
+                {
+                    auto auxBus = getBusBuffer (buffer, false, auxBusIndex);
+                    auxBus.addFrom (0, startSample, chLeft,  numFrames);
+                    auxBus.addFrom (1, startSample, chRight, numFrames);
+                    routedToAux = true;
+                }
             }
         }
 
@@ -1349,13 +1564,16 @@ void FSGMExpanderAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
 
     buffer.clear();
 
-    const juce::ScopedTryLock stl (synthLock);
-    if (! stl.isLocked() || synth == nullptr)
-        return;
-
     const int numSamples  = buffer.getNumSamples();
     const int numChannels = buffer.getNumChannels();
     if (numSamples <= 0 || numChannels <= 0)
+        return;
+
+    if (standaloneVirtualMidiInput != nullptr)
+        standaloneMidiCollector.removeNextBlockOfMessages (midiMessages, numSamples);
+
+    const juce::ScopedTryLock stl (synthLock);
+    if (! stl.isLocked() || synth == nullptr)
         return;
 
     if (auditionSamplesRemaining > 0)
@@ -1386,22 +1604,27 @@ void FSGMExpanderAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         renderFluidSynthSegment (buffer, currentSample, remainingFrames);
 
     // Measure Master Stereo Output Peak for GUI Meter
-    auto masterBus = getBusBuffer (buffer, false, 0);
-    if (masterBus.getNumChannels() > 0)
+    const int masterOffset   = getChannelIndexInProcessBlockBuffer (false, 0, 0);
+    const int masterBusChans = getChannelCountOfBus (false, 0);
+    if (masterOffset >= 0 && masterBusChans > 0 && masterOffset + masterBusChans <= numChannels)
     {
-        const float pkL = masterBus.getMagnitude (0, 0, numSamples);
-        const float pkR = (masterBus.getNumChannels() > 1) ? masterBus.getMagnitude (1, 0, numSamples) : pkL;
+        auto masterBus = getBusBuffer (buffer, false, 0);
+        if (masterBus.getNumChannels() > 0)
+        {
+            const float pkL = masterBus.getMagnitude (0, 0, numSamples);
+            const float pkR = (masterBus.getNumChannels() > 1) ? masterBus.getMagnitude (1, 0, numSamples) : pkL;
 
-        float prevL = masterPeakL.load (std::memory_order_relaxed);
-        if (pkL > prevL)
-            masterPeakL.store (pkL, std::memory_order_relaxed);
+            float prevL = masterPeakL.load (std::memory_order_relaxed);
+            if (pkL > prevL)
+                masterPeakL.store (pkL, std::memory_order_relaxed);
 
-        float prevR = masterPeakR.load (std::memory_order_relaxed);
-        if (pkR > prevR)
-            masterPeakR.store (pkR, std::memory_order_relaxed);
+            float prevR = masterPeakR.load (std::memory_order_relaxed);
+            if (pkR > prevR)
+                masterPeakR.store (pkR, std::memory_order_relaxed);
 
-        if (pkL >= 1.0f || pkR >= 1.0f)
-            masterClipped.store (true, std::memory_order_relaxed);
+            if (pkL >= 1.0f || pkR >= 1.0f)
+                masterClipped.store (true, std::memory_order_relaxed);
+        }
     }
 }
 
@@ -1516,7 +1739,9 @@ void FSGMExpanderAudioProcessor::setStateInformation (const void* data, int size
             {
                 auto& st          = channels[static_cast<size_t> (ch)];
                 st.isDrum         = chXml->getBoolAttribute ("isDrum",         ch == 9);
-                st.routeToAux     = chXml->getBoolAttribute ("routeToAux",     false);
+                st.routeToAux     = (wrapperType == wrapperType_Standalone)
+                                        ? false
+                                        : chXml->getBoolAttribute ("routeToAux", false);
                 st.bank           = chXml->getIntAttribute  ("bank",           st.isDrum ? 128 : 0);
                 st.program        = chXml->getIntAttribute  ("program",        0);
                 st.volume         = chXml->getIntAttribute  ("volume",         100);
